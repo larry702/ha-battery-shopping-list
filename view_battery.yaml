@@ -1,0 +1,320 @@
+# ============================================================
+# DASHBOARD: Battery Notes
+# REVISION: R06.1 — 25 December 2026
+# Filename: /homeassistant/dashboard/view_battery.yaml
+# ============================================================
+# 🧭 PURPOSE
+#   • Answer one question first: what batteries do I buy, and how many?
+#   • LEFT column  — buy threshold, shopping list, devices to service.
+#   • RIGHT column — remaining batteries, healthy ones collapsed, settings.
+#
+# 🔗 REQUIRED INTEGRATION / ENTITIES
+#   • Battery Notes integration (HACS), configured for tracked devices.
+#   • sensor.*_battery_plus (battery_type and battery_quantity attributes).
+#   • Package: battery_notes_management.yaml (v3.2 or later), supplying:
+#       input_number.battery_notes_trigger_threshold_report
+#       input_number.battery_notes_visibility_level
+#       sensor.battery_notes_visibility_threshold
+#       sensor.battery_notes_soon_limit
+#       sensor.battery_notes_devices_soon (matched_ids)
+#       sensor.battery_notes_shopping_list
+#       sensor.battery_notes_devices_needing_batteries_plus (matched_ids)
+#
+# 🧩 REQUIRED FRONTEND COMPONENTS
+#   • Mushroom, Auto Entities, Template Entity Row, Card Mod,
+#     Config Template Card and Expander Card.
+#   • Decluttering Card is no longer used by this view.
+#
+# ⚙️ DISPLAY POLICY
+#   • Buy now: level <= report threshold. Shown in the left column only.
+#   • Soon: the next 20 points above the threshold, stopping at 90%.
+#     Both numbers are set in the package (sensor.battery_notes_soon_limit).
+#   • Red = buy now, amber = soon, grey = nothing to do.
+#   • Rechargeables never appear in the shopping list and are never amber.
+#   • "Show batteries up to" affects this view only, never notifications.
+#   • Unknown/unavailable readings are excluded from the lists.
+#   • Percentages are rounded for display; comparisons use actual readings.
+#
+# 📦 INSTALLATION / ROLLBACK
+#   • Deploy package v3.2 first, then replace this view and refresh.
+#   • Roll back both files together if needed.
+#
+# 🧪 ACCEPTANCE / TROUBLESHOOTING
+#   • Change the threshold: both shopping columns and the devices table move.
+#   • At 90% or above the Soon column disappears by design.
+#   • Verify Markdown tables render without literal pipe characters.
+#   • If tables show grid lines, check the Card Mod frontend resource.
+#
+# 📝 REVISION HISTORY
+#   • R01 — Original dynamic Battery+ dashboard, cleaned legacy code.
+#   • R02 — Simplified names, explicit quantities, tables, colour guide.
+#   • R03 — Split at 95%, collapse high readings, fix table whitespace,
+#           remove repeated threshold and consolidate planning summary.
+#   • R04 — Read visibility threshold from package; cross-reference
+#           configuration and use the same boundary for both lists.
+#   • R05 — Restore two desktop columns; prioritise shopping and
+#           move monitoring summary below the colour guide.
+#   • R06 — Shopping first, with Buy now / Soon columns that follow the
+#           threshold; no device listed twice; visibility slider and
+#           summary in collapsed Settings; colour guide removed.
+#   • R06.1 — Align table headings with their numbers; match card titles.
+# ============================================================
+title: Battery
+path: battery
+icon: mdi:battery-outline
+type: masonry
+cards:
+  # ==========================================================
+  # LEFT COLUMN — what to buy and where it goes
+  # ==========================================================
+  - type: vertical-stack
+    cards:
+      - type: custom:mushroom-chips-card
+        chips:
+          - type: back
+            icon: mdi:arrow-left
+            card_mod:
+              style: |
+                :host {
+                  --chip-background: #E0E0E0;
+                  --chip-icon-size: 28px;
+                  --chip-height: 44px;
+                }
+          # Plain page heading beside the back button.
+          - type: template
+            content: Batteries
+            card_mod:
+              style: |
+                :host {
+                  --chip-background: none;
+                  --chip-box-shadow: none;
+                  --chip-border-width: 0;
+                  --chip-height: 44px;
+                  --chip-font-size: 24px;
+                  --chip-font-weight: 500;
+                }
+
+      # Main control: everything in this column follows it.
+      - type: entities
+        show_header_toggle: false
+        entities:
+          - entity: input_number.battery_notes_trigger_threshold_report
+            name: Buy batteries at or below
+            icon: mdi:cart-outline
+
+      # Build complete Markdown rows first, then join with single newlines.
+      # This avoids blank lines breaking the table parser (R02 defect).
+      - type: markdown
+        content: |-
+          ## Shopping List
+          {%- set threshold = states('input_number.battery_notes_trigger_threshold_report') | float(30) -%}
+          {%- set limit = states('sensor.battery_notes_soon_limit') | float(threshold) -%}
+          {%- set show_soon = limit > threshold -%}
+          {%- set shopping = states('sensor.battery_notes_shopping_list') -%}
+          {%- if shopping in ['unknown', 'unavailable', ''] -%}
+            {{- '\n\n_No data_' -}}
+          {%- else -%}
+            {%- set ns = namespace(buy={}, soon={}, buy_total=0, soon_total=0, rows=[]) -%}
+            {#- Buy now: lines such as "CR2450: 3" from the package. -#}
+            {%- for line in shopping.split('\n') if ': ' in line -%}
+              {%- set parts = line.rsplit(': ', 1) -%}
+              {%- set qty = parts[1] | int(0) -%}
+              {%- set ns.buy = dict(ns.buy, **{parts[0] | trim: qty}) -%}
+              {%- set ns.buy_total = ns.buy_total + qty -%}
+            {%- endfor -%}
+            {#- Soon: the package selects the devices; total them by type. -#}
+            {%- for id in state_attr('sensor.battery_notes_devices_soon', 'matched_ids') or [] if show_soon -%}
+              {%- set type = state_attr(id, 'battery_type') or 'Unknown' -%}
+              {%- set qty = state_attr(id, 'battery_quantity') | int(1) -%}
+              {%- set ns.soon = dict(ns.soon, **{type: ns.soon.get(type, 0) + qty}) -%}
+              {%- set ns.soon_total = ns.soon_total + qty -%}
+            {%- endfor -%}
+            {#- Largest quantity first; types needed only soon come last. -#}
+            {%- for type, qty in ns.buy | dictsort(false, 'value', true) -%}
+              {%- set ns.rows = ns.rows + ['| ' ~ type ~ ' | **' ~ qty ~ '** |' ~ (' ' ~ ns.soon.get(type, '–') ~ ' |' if show_soon else '')] -%}
+            {%- endfor -%}
+            {%- for type, qty in ns.soon | dictsort(false, 'value', true) if type not in ns.buy -%}
+              {%- set ns.rows = ns.rows + ['| ' ~ type ~ ' | – | ' ~ qty ~ ' |'] -%}
+            {%- endfor -%}
+            {%- if not ns.rows -%}
+              {{- '\n\nNothing to buy at or below ' ~ (threshold | int) ~ '%.' -}}
+            {%- else -%}
+              {%- set head = '| Battery | Buy now (≤' ~ (threshold | int) ~ '%) |' ~ (' Soon (' ~ (threshold | int + 1) ~ '–' ~ (limit | int) ~ '%) |' if show_soon else '') -%}
+              {%- set rule = '| :--- | ---: |' ~ (' ---: |' if show_soon else '') -%}
+              {%- set foot = '| Total | **' ~ ns.buy_total ~ '** |' ~ (' ' ~ ns.soon_total ~ ' |' if show_soon else '') -%}
+              {{- '\n\n' ~ (([head, rule] + ns.rows + [foot]) | join('\n')) -}}
+            {%- endif -%}
+          {%- endif -%}
+        card_mod:
+          style:
+            ha-markdown $: |
+              h2 { font-size: 24px !important; font-weight: 400 !important; margin: 0 0 8px !important; }
+              table { width: 100% !important; border-collapse: collapse !important; }
+              th, td {
+                border: none !important;
+                border-bottom: 1px solid var(--divider-color) !important;
+                padding: 10px 4px !important;
+              }
+              th { font-size: 14px; font-weight: 500; color: var(--secondary-text-color); }
+              th:nth-child(n+2), td:nth-child(n+2) { text-align: right !important; }
+              td { font-size: 20px; }
+              td:nth-child(3) { color: var(--secondary-text-color); }
+              tr:last-child td { border-bottom: none !important; font-size: 16px; }
+
+      # Reuse the package's selection; do not independently decide eligibility.
+      - type: markdown
+        content: |-
+          {%- set source = 'sensor.battery_notes_devices_needing_batteries_plus' -%}
+          {%- set ids = state_attr(source, 'matched_ids') -%}
+          {%- if not has_value(source) or ids is none -%}
+            {{- '## Devices Requiring Batteries\n\n_No data_' -}}
+          {%- elif not ids -%}
+            {{- '## Devices Requiring Batteries (0)\n\nEverything is above the buy threshold.' -}}
+          {%- else -%}
+            {%- set ns = namespace(items=[], rows=['| Device | Battery | Level |', '| :--- | :--- | ---: |']) -%}
+            {%- for e in expand(ids) if is_number(e.state) -%}
+              {%- set battery = (e.attributes.get('battery_quantity') | int(1)) ~ '× ' ~ (e.attributes.get('battery_type') or 'Unknown') -%}
+              {%- set ns.items = ns.items + [{'name': e.name | regex_replace(' Battery\+$', ''), 'battery': battery, 'level': e.state | float}] -%}
+            {%- endfor -%}
+            {%- for item in ns.items | sort(attribute='level') -%}
+              {%- set ns.rows = ns.rows + ['| ' ~ item.name ~ ' | ' ~ item.battery ~ ' | ' ~ (item.level | round(0) | int) ~ '% |'] -%}
+            {%- endfor -%}
+            {{- '## Devices Requiring Batteries (' ~ states(source) ~ ')\n\n' ~ (ns.rows | join('\n')) -}}
+          {%- endif -%}
+        card_mod:
+          style:
+            ha-markdown $: |
+              h2 { font-size: 24px !important; font-weight: 400 !important; margin: 0 0 8px !important; }
+              table { width: 100% !important; border-collapse: collapse !important; }
+              th, td {
+                border: none !important;
+                border-bottom: 1px solid var(--divider-color) !important;
+                padding: 7px 4px !important;
+              }
+              th { font-weight: 500; color: var(--secondary-text-color); }
+              td:nth-child(2) { color: var(--secondary-text-color); }
+              th:last-child, td:last-child { text-align: right !important; }
+              td:last-child { color: #C62828; font-weight: 500; }
+              tr:last-child td { border-bottom: none !important; }
+
+  # ==========================================================
+  # RIGHT COLUMN — everything else
+  # ==========================================================
+  - type: vertical-stack
+    cards:
+      # vars[0] = highest level shown in the open list (package sensor;
+      #           fallback 100 hides no valid readings).
+      # vars[1] = buy threshold; those devices are in the left column.
+      - type: custom:config-template-card
+        entities:
+          - sensor.battery_notes_visibility_threshold
+          - input_number.battery_notes_trigger_threshold_report
+        variables:
+          - >-
+            (() => {
+              const raw = states['sensor.battery_notes_visibility_threshold']?.state;
+              const n = Number(raw);
+              return raw && Number.isFinite(n) && n >= 0 && n <= 100 ? n : 100;
+            })()
+          - >-
+            (() => {
+              const raw = states['input_number.battery_notes_trigger_threshold_report']?.state;
+              const n = Number(raw);
+              return raw && Number.isFinite(n) ? n : 30;
+            })()
+        card:
+          type: vertical-stack
+          cards:
+            - type: custom:auto-entities
+              show_empty: false
+              card:
+                type: entities
+                title: "${'Other Batteries (' + (vars[1] + 1) + '–' + vars[0] + '%)'}"
+                show_header_toggle: false
+              filter:
+                include:
+                  - entity_id: "sensor.*_battery_plus"
+                    options:
+                      type: custom:template-entity-row
+                      name: >-
+                        {{ (state_attr(config.entity, 'friendly_name') or config.entity)
+                           | regex_replace(' Battery\+$', '') }}
+                      secondary: >-
+                        {% set quantity = state_attr(config.entity, 'battery_quantity') | int(1) %}
+                        {% set battery_type = state_attr(config.entity, 'battery_type') %}
+                        {{ quantity }}× {{ battery_type or 'Unknown' }}
+                      state: "{{ states(config.entity) | float(0) | round(0) | int }}%"
+                      # Amber only when the package counts it as Soon.
+                      card_mod:
+                        style: |
+                          :host {
+                            {% if config.entity in (state_attr('sensor.battery_notes_devices_soon', 'matched_ids') or []) %}
+                              --card-mod-icon-color: #E69A1C;
+                            {% else %}
+                              --card-mod-icon-color: #9E9E9E;
+                            {% endif %}
+                          }
+                exclude:
+                  - state: "unknown"
+                  - state: "unavailable"
+                  # Already listed under Devices Requiring Batteries.
+                  - state: "${'<= ' + vars[1]}"
+                  # Visibility only: do not alter package monitoring.
+                  - state: "${'> ' + vars[0]}"
+              sort:
+                method: state
+                numeric: true
+            # High readings remain available on demand.
+            - type: custom:expander-card
+              title: "${'Batteries above ' + vars[0] + '%'}"
+              expanded: false
+              cards:
+                - type: custom:auto-entities
+                  card:
+                    type: entities
+                    show_header_toggle: false
+                  filter:
+                    include:
+                      - entity_id: "sensor.*_battery_plus"
+                        options:
+                          type: custom:template-entity-row
+                          name: >-
+                            {{ (state_attr(config.entity, 'friendly_name') or config.entity)
+                               | regex_replace(' Battery\+$', '') }}
+                          secondary: >-
+                            {% set quantity = state_attr(config.entity, 'battery_quantity') | int(1) %}
+                            {% set battery_type = state_attr(config.entity, 'battery_type') %}
+                            {{ quantity }}× {{ battery_type or 'Unknown' }}
+                          state: "{{ states(config.entity) | float(0) | round(0) | int }}%"
+                          card_mod:
+                            style: |
+                              :host {
+                                --card-mod-icon-color: #9E9E9E;
+                              }
+                    exclude:
+                      - state: "unknown"
+                      - state: "unavailable"
+                      # Visibility only: do not alter package monitoring.
+                      - state: "${'<= ' + vars[0]}"
+                  sort:
+                    method: state
+                    numeric: true
+
+      # Occasional controls and diagnostics, collapsed by default.
+      - type: custom:expander-card
+        title: Settings
+        expanded: false
+        cards:
+          - type: entities
+            show_header_toggle: false
+            entities:
+              - entity: input_number.battery_notes_visibility_level
+                name: Show batteries up to
+          - type: markdown
+            content: |-
+              {%- set batteries = states.sensor | selectattr('entity_id', 'search', '_battery_plus$') | list -%}
+              {%- set valid = batteries | rejectattr('state', 'in', ['unknown', 'unavailable']) | list -%}
+              {%- set bad = batteries | count - valid | count -%}
+              {{- '**Monitored:** ' ~ (batteries | count) ~ ' · **No reading:** ' ~ bad -}}
+              {{- '\n\n**List currently shows up to:** ' ~ states('sensor.battery_notes_visibility_threshold') ~ '% (Soon batteries are always shown)' -}}
+              {{- '\n\n**Expected low-battery alert:** 25% (device overrides may apply)' -}}

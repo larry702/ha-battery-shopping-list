@@ -1,0 +1,744 @@
+# ============================================================
+# PACKAGE: Battery Notes Management
+# REVISION: v3.2.1 — 25 December 2026
+# Filename: /config/packages/battery_notes_management.yaml
+# ============================================================
+#
+# 🧭 PURPOSE
+#   • Centralise battery reporting, shopping lists and notifications.
+#   • Discover Battery+ sensors automatically by entity ID suffix.
+#   • Keep reporting and notification thresholds independent.
+#
+# 🔗 REQUIRED INTEGRATION / ENTITIES
+#   • Battery Notes custom integration must be installed (HACS),
+#     configured and tracking the required battery-powered devices.
+#   • sensor.*_battery_plus — supplied by Battery Notes, not this package.
+#   • sensor.summer_shed_climate_battery_plus — watchdog reference.
+#     Its device-specific low threshold must be 0 (follow global).
+#   • Battery+ attributes: battery_type, battery_quantity,
+#     battery_rechargeable and battery_low_threshold (watchdog).
+#
+# 📋 PROVIDED ENTITIES
+#   • input_number.battery_notes_trigger_threshold_report
+#   • input_number.battery_notes_visibility_level (dashboard slider)
+#   • sensor.battery_notes_soon_limit (top of the Soon range)
+#   • sensor.battery_notes_devices_soon (matched_ids)
+#   • sensor.battery_notes_visibility_threshold (dashboard only)
+#   • sensor.battery_notes_devices_needing_batteries_plus
+#   • sensor.battery_notes_devices_needing_batteries_debug
+#   • sensor.battery_notes_shopping_list
+#   • Seven automations: low notification, daily low check,
+#     daily not-reported check, not-reported notification,
+#     mark replaced, increased notification and threshold watchdog.
+#
+# ⚙️ OPERATING POLICY
+#   • Report threshold is adjustable (baseline 50%); inclusive comparison.
+#   • Soon = next 20 points above the report threshold, stopping at 90%.
+#     Both numbers live in sensor.battery_notes_soon_limit below.
+#   • Rechargeable and irreplaceable types are left off the shopping
+#     list and Soon.
+#   • Global Battery Notes low threshold is configured separately at 25%.
+#   • Daily low check 09:00; not-reported check 09:05 (2 days).
+#   • Watchdog 09:10 daily and five minutes after HA startup.
+#   • Battery increase events automatically mark batteries as replaced.
+#   • Unavailable/unknown readings are excluded from report matching.
+#
+# 🖥️ DASHBOARD
+#   • /config/dashboard/view_battery.yaml reads the visibility threshold
+#     sensor defined in this package. Adjust it with the dashboard slider
+#     "Show batteries up to"; no YAML edit or reload needed.
+#   • Requires dashboard R06 or later for the Soon column and slider.
+#
+# 📦 INSTALLATION / ROLLBACK
+#   • Back up original package and templates/monitor_batteries.yaml.
+#   • Retire both originals from active YAML includes before restart.
+#   • Install this package with the original filename; preserve unique IDs.
+#   • Validate configuration, then restart Home Assistant.
+#   • Upgrading from v3.1: replace the file, check configuration, then
+#     restart, or reload Input numbers and Template entities.
+#   • For v3.2 rollback, restore the previous consolidated package
+#     and matching dashboard; keep the retired template file inactive.
+#
+# 🧪 ACCEPTANCE / TROUBLESHOOTING
+#   • Baseline: 29 Battery+ sensors, report threshold 50%, 3 matches,
+#     shopping list CR2450: 3 (readings may naturally change).
+#   • Verify all six template sensors, two helpers and seven automations.
+#   • Verify no duplicate entity IDs and dashboard updates with threshold.
+#   • Check Battery Notes configuration if Battery+ sensors are missing.
+#   • Check watchdog reference and global threshold if warning appears.
+#   • Known limitation: shopping list state is not actually capped at
+#     255 characters despite the earlier BN-05 revision note.
+#   • Visibility sensor reads 70% after deployment (report threshold 50%).
+#   • v3.2 templates were checked offline, not on a live HA system.
+#
+# 📝 REVISION HISTORY
+#   • v3.2.1 — Irreplaceable batteries also left off the shopping list
+#     and Soon. Checked against Battery Notes 3.9.1.
+#   • v3.2 — Visibility set by a dashboard slider; added Soon limit and
+#     Soon devices sensors; rechargeables excluded from
+#     shopping list.
+#     Existing entity IDs, unique IDs and automations unchanged.
+#   • v3.1 — Centralised dashboard visibility threshold; no changes
+#     to existing battery calculations or automations.
+#   • v3.0 — Consolidated existing helper, three template sensors and
+#     seven automations; no intended functional changes.
+#   • Original package and template revision histories retained below.
+# ============================================================
+
+###############################################################################
+# 🔋 package: battery_notes_management.yaml
+# Purpose: Centralised automations for the Battery Notes integration
+# Tested on: Home Assistant OS · Core 2026.11.3
+###############################################################################
+#
+# 📝 REVISION HISTORY
+# ─────────────────────────────────────────────────────────────────────────────
+# 2026-11-29  v2.1
+#   🐛 #7 watchdog wrongly used input_number.battery_notes_trigger_threshold_report
+#      as its "expected" value. That helper belongs to the dashboard Shopping
+#      list card (set to 49%), so the watchdog falsely warned "expect 49%".
+#      #7 now has its own fixed value: expected: 25.
+#   ↩️ input_number name restored to the original; added a comment saying
+#      what it is for. (The v2 notes below about #7 using it are superseded.)
+#
+# 2026-11-29  v2
+#   ✅ Confirmed low-battery notification (#1) works – tested by temporarily
+#      raising summer shed climate's threshold to 35%.
+#   ⚙️ Global "Default battery low threshold" raised from 10% → 25%
+#      (Settings → Devices & services → Battery Notes → Configure).
+#      "Default battery increase threshold" left at 25%.
+#   🆕 #7 Threshold watchdog – alerts if the global low threshold is no longer
+#      what you expect (e.g. reset after Battery Notes maintenance/update).
+#      Runs daily at 09:10 AND 5 min after every Home Assistant restart.
+#      Clears its own notification once the threshold is correct again.
+#   🔁 input_number now USED by #7 as the "expected" threshold
+#      (was defined but unused). Renamed friendly name; entity ID unchanged.
+#   🐛 #4 Not-reported notification now has a notification_id, so a silent
+#      device updates ONE notification instead of adding a new one every day.
+#   🧹 #6 Battery-increased notification now has a notification_id and also
+#      clears any "battery not reported" notification for that device.
+#   🧹 #2 check_battery_low now states raise_events: true explicitly.
+#   ✨ Modernised keys: trigger/condition/action → triggers/conditions/actions.
+#   ✨ Templates use ">-" so titles / IDs have no trailing newline.
+#
+# 2026-11 (earlier)  v1 – original six automations.
+#
+# ⚠️ NOTES / THINGS TO KNOW
+# ─────────────────────────────────────────────────────────────────────────────
+#   📌 #7 reads the threshold from sensor.summer_shed_climate_battery_plus.
+#      Keep that device's own "Battery low threshold" at 0 (= follow global),
+#      otherwise #7 checks the wrong number. If you remove that device, point
+#      #7 at another Battery+ sensor whose own threshold is 0.
+#   📌 #7 expects 25% (see "expected: 25" inside #7). If you change the
+#      global threshold in Battery Notes, change that number too.
+#   📌 Low notifications (#1) clear automatically when the battery goes back
+#      above the threshold. Not-reported notifications (#4) clear when the
+#      battery is replaced (#6) – otherwise dismiss them by hand.
+#   💡 "Battery increased" fired at ~06:00 on 29 Nov with no battery change?
+#      If that happens again, turn on "Filter outliers" for that device in
+#      Battery Notes to ignore false jumps.
+#
+###############################################################################
+
+input_number:
+  battery_notes_trigger_threshold_report:
+    # 🛒 Used by the dashboard "Shopping list" card (report threshold ≤ %).
+    #    NOT related to the Battery Notes low-battery threshold.
+    name: Battery notes trigger threshold report
+    min: 0
+    max: 100
+    step: 1
+    unit_of_measurement: "%"
+    mode: box
+    icon: mdi:battery-alert
+
+  battery_notes_visibility_level:
+    # 👁️ Dashboard slider "Show batteries up to". Display only.
+    #    Read through sensor.battery_notes_visibility_threshold.
+    #    No "initial" value, so the setting survives restarts.
+    name: Battery notes visibility level
+    min: 50
+    max: 100
+    step: 5
+    unit_of_measurement: "%"
+    mode: slider
+    icon: mdi:battery-eye
+
+
+automation:
+  ###########################################################################
+  # 🔔 1) Live low-battery notifications (and auto-clear)
+  ###########################################################################
+  - id: battery_notes_low_notification
+    alias: "Battery Notes – low battery notification"
+    mode: queued
+    triggers:
+      - alias: Battery went low
+        id: low
+        trigger: event
+        event_type: battery_notes_battery_threshold
+        event_data:
+          battery_low: true
+
+      - alias: Battery went high
+        id: high
+        trigger: event
+        event_type: battery_notes_battery_threshold
+        event_data:
+          battery_low: false
+
+    actions:
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: low
+            sequence:
+              - action: persistent_notification.create
+                data:
+                  title: >-
+                    🪫 {{ trigger.event.data.device_name }} battery low
+                  notification_id: >-
+                    {{ trigger.event.data.device_id }}-{{ trigger.event.data.source_entity_id }}
+                  message: >-
+                    The device has a battery level of
+                    {{ trigger.event.data.battery_level }}%.
+                    You need {{ trigger.event.data.battery_quantity }}×
+                    {{ trigger.event.data.battery_type }}.
+
+          - conditions:
+              - condition: trigger
+                id: high
+            sequence:
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: >-
+                    {{ trigger.event.data.device_id }}-{{ trigger.event.data.source_entity_id }}
+
+  ###########################################################################
+  # ⏰ 2) Daily re-check of low batteries (re-fires events for still-low cells)
+  ###########################################################################
+  - id: battery_notes_daily_low_check
+    alias: "Battery Notes – daily low check (09:00)"
+    mode: single
+    triggers:
+      - trigger: time
+        at: "09:00:00"
+    actions:
+      - action: battery_notes.check_battery_low
+        data:
+          raise_events: true
+
+  ###########################################################################
+  # ⏰ 3) Daily "not reported recently" check (fires events)
+  ###########################################################################
+  - id: battery_notes_daily_not_reported_check
+    alias: "Battery Notes – daily not-reported check (09:05)"
+    mode: single
+    triggers:
+      - trigger: time
+        at: "09:05:00"
+    actions:
+      - action: battery_notes.check_battery_last_reported
+        data:
+          # Devices that have not reported in this many days will raise events
+          days_last_reported: 2
+
+  ###########################################################################
+  # 📵 4) Notification for "battery not reported"
+  ###########################################################################
+  - id: battery_notes_not_reported_notification
+    alias: "Battery Notes – battery not reported notification"
+    mode: queued
+    max: 30
+    triggers:
+      - trigger: event
+        event_type: battery_notes_battery_not_reported
+
+    actions:
+      - action: persistent_notification.create
+        data:
+          # 🆕 v2: one notification per device, updated daily (no duplicates)
+          notification_id: >-
+            {{ trigger.event.data.device_id }}-{{ trigger.event.data.source_entity_id }}-not-reported
+          title: >-
+            📵 {{ trigger.event.data.device_name }} battery not reported
+          message: >-
+            The device has not reported its battery level for
+            {{ trigger.event.data.battery_last_reported_days }} days.
+            Its last reported level was
+            {{ trigger.event.data.battery_last_reported_level }}%.
+            You need {{ trigger.event.data.battery_quantity }}×
+            {{ trigger.event.data.battery_type }}.
+
+  ###########################################################################
+  # 🔄 5) Auto-mark battery as replaced when level increases
+  ###########################################################################
+  - id: battery_notes_mark_replaced_on_increase
+    alias: "Battery Notes – mark replaced when battery increases"
+    mode: queued
+    triggers:
+      - trigger: event
+        event_type: battery_notes_battery_increased
+
+    actions:
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: >-
+                  {{ trigger.event.data.source_entity_id is defined
+                     and trigger.event.data.source_entity_id not in [none, ''] }}
+            sequence:
+              - action: battery_notes.set_battery_replaced
+                data:
+                  device_id: "{{ trigger.event.data.device_id }}"
+                  source_entity_id: "{{ trigger.event.data.source_entity_id }}"
+        default:
+          - action: battery_notes.set_battery_replaced
+            data:
+              device_id: "{{ trigger.event.data.device_id }}"
+
+  ###########################################################################
+  # 🔋 6) Notification when battery increases (i.e. you changed it)
+  ###########################################################################
+  - id: battery_notes_battery_increased_notification
+    alias: "Battery Notes – battery increased notification"
+    mode: queued
+    triggers:
+      - trigger: event
+        event_type: battery_notes_battery_increased
+
+    actions:
+      # 🧹 v2: new battery → clear any old "not reported" notification
+      - action: persistent_notification.dismiss
+        data:
+          notification_id: >-
+            {{ trigger.event.data.device_id }}-{{ trigger.event.data.source_entity_id }}-not-reported
+
+      - action: persistent_notification.create
+        data:
+          # 🆕 v2: one notification per device
+          notification_id: >-
+            {{ trigger.event.data.device_id }}-{{ trigger.event.data.source_entity_id }}-replaced
+          title: >-
+            🔋 {{ trigger.event.data.device_name }} battery increased
+          message: >-
+            Battery level increased to
+            {{ trigger.event.data.battery_level }}%.
+            Marked as replaced. You used
+            {{ trigger.event.data.battery_quantity }}×
+            {{ trigger.event.data.battery_type }}.
+
+  ###########################################################################
+  # 🛡️ 7) Threshold watchdog – alert if global low threshold has changed
+  #     🆕 v2
+  ###########################################################################
+  - id: battery_notes_threshold_watchdog
+    alias: "Battery Notes – threshold watchdog (09:10 + startup)"
+    mode: single
+    triggers:
+      - trigger: time
+        at: "09:10:00"
+        id: daily
+      - trigger: homeassistant
+        event: start
+        id: startup
+
+    actions:
+      # ⏳ After a restart, give Battery Notes time to load first
+      - if:
+          - condition: trigger
+            id: startup
+        then:
+          - delay: "00:05:00"
+
+      - variables:
+          # 🎯 The global "Default battery low threshold" you expect.
+          #    Change this number if you ever change it in Battery Notes.
+          expected: 25
+          actual: >-
+            {{ state_attr('sensor.summer_shed_climate_battery_plus', 'battery_low_threshold') }}
+
+      - if:
+          - condition: template
+            value_template: "{{ actual | int(-1) != expected | int }}"
+        then:
+          - action: persistent_notification.create
+            data:
+              notification_id: battery_notes_threshold_watchdog
+              title: "⚠️ Battery Notes threshold changed"
+              message: >-
+                The battery low threshold is now
+                {{ actual ~ '%' if actual not in [none, '', 'None'] else 'unknown (summer shed Battery+ sensor missing)' }},
+                but you expect {{ expected }}%.
+                Fix it in Settings → Devices & services → Battery Notes → Configure.
+        else:
+          # ✅ All good – clear any old warning
+          - action: persistent_notification.dismiss
+            data:
+              notification_id: battery_notes_threshold_watchdog
+
+# ============================================================
+# TEMPLATE SENSORS — migrated from templates/monitor_batteries.yaml
+# ============================================================
+template:
+  # ============================================================
+  # SOON RANGE — batteries worth buying on the same trip
+  # Runs from just above the report threshold up to this limit.
+  #   span    = how many points above the threshold count as Soon
+  #   ceiling = Soon never goes above this level
+  # EDIT THE TWO NUMBERS HERE ONLY; everything else reads this sensor.
+  # At or above the ceiling the limit equals the threshold (no range).
+  # ============================================================
+  - sensor:
+      - name: Battery Notes Soon Limit
+        unique_id: 2e0b7c55-1f0d-4c3a-9b57-6d1f4a8e7c21
+        default_entity_id: sensor.battery_notes_soon_limit
+        unit_of_measurement: "%"
+        icon: mdi:battery-clock
+        state: >-
+          {% set span = 20 %}
+          {% set ceiling = 90 %}
+          {% set threshold =
+               states('input_number.battery_notes_trigger_threshold_report') | float(30) %}
+          {{ [threshold, [threshold + span, ceiling] | min] | max | int }}
+
+      # Devices in the Soon range, excluding rechargeables.
+      - name: Battery Notes Devices Soon
+        unique_id: c81d5f3e-7a42-4e6b-8f19-05b9e2d7a634
+        default_entity_id: sensor.battery_notes_devices_soon
+        icon: mdi:battery-clock-outline
+        state: >-
+          {% set threshold =
+               states('input_number.battery_notes_trigger_threshold_report') | float(30) %}
+          {% set limit = states('sensor.battery_notes_soon_limit') | float(threshold) %}
+          {% set ns = namespace(count=0) %}
+          {% for e in states.sensor if e.entity_id.endswith('_battery_plus') %}
+            {% set type = e.attributes.get('battery_type') or 'Unknown' %}
+            {% set rechargeable = e.attributes.get('battery_rechargeable') | bool(false)
+                 or 'rechargeable' in type | lower or type | lower == 'irreplaceable' %}
+            {% if is_number(e.state) and not rechargeable
+                  and threshold < e.state | float <= limit %}
+              {% set ns.count = ns.count + 1 %}
+            {% endif %}
+          {% endfor %}
+          {{ ns.count }}
+        attributes:
+          matched_ids: >-
+            {% set threshold =
+                 states('input_number.battery_notes_trigger_threshold_report') | float(30) %}
+            {% set limit = states('sensor.battery_notes_soon_limit') | float(threshold) %}
+            {% set ns = namespace(ids=[]) %}
+            {% for e in states.sensor if e.entity_id.endswith('_battery_plus') %}
+              {% set type = e.attributes.get('battery_type') or 'Unknown' %}
+              {% set rechargeable = e.attributes.get('battery_rechargeable') | bool(false)
+                   or 'rechargeable' in type | lower or type | lower == 'irreplaceable' %}
+              {% if is_number(e.state) and not rechargeable
+                    and threshold < e.state | float <= limit %}
+                {% set ns.ids = ns.ids + [e.entity_id] %}
+              {% endif %}
+            {% endfor %}
+            {{ ns.ids }}
+
+  # ============================================================
+  # DASHBOARD VISIBILITY — /config/dashboard/view_battery.yaml
+  # Highest level shown in the open list; the rest are collapsed.
+  # Set with input_number.battery_notes_visibility_level (slider).
+  # Never lower than the Soon limit, so no battery you need to buy
+  # now or soon can be hidden. Does NOT affect reports or alerts.
+  # ============================================================
+  - sensor:
+      - name: Battery Notes Visibility Threshold
+        unique_id: 7c4f2a91-6e83-4bd5-a2f7-91d8c3e650ab
+        default_entity_id: sensor.battery_notes_visibility_threshold
+        unit_of_measurement: "%"
+        icon: mdi:battery-eye
+        state: >-
+          {% set slider = states('input_number.battery_notes_visibility_level') | float(100) %}
+          {% set soon = states('sensor.battery_notes_soon_limit') | float(0) %}
+          {{ [slider, soon] | max | int }}
+
+  # Revision: 2026-12-10 v02
+  # BN-01: Safe battery quantity conversion (fallback 1).
+  # BN-02: Safe rechargeable Boolean conversion (fallback false).
+  # BN-04: Shopping list unavailable when source data is missing.
+  # BN-05: Shopping list state limit of 255 characters identified; enforcement deferred.
+  # Existing selection logic still excludes unavailable Battery+ readings.
+
+  # =====================================================================
+  # Battery Notes – Devices needing batteries (Battery+)
+  #
+  # Uses helper:
+  #   - input_number.battery_notes_trigger_threshold_report  (percentage)
+  #
+  # Creates:
+  #   1) sensor.battery_notes_devices_needing_batteries_plus
+  #        state            → how many *_battery_plus sensors are
+  #                           at or below the threshold
+  #        attr.threshold   → integer threshold (%)
+  #        attr.devices_text→ newline list of "friendly_name: XX%"
+  #        attr.matched_ids → list of matching entity_ids
+  #
+  #   2) sensor.battery_notes_devices_needing_batteries_debug
+  #        state            → "threshold=XX, all_count=N, matched_count=M"
+  #        attrs.threshold  → same threshold (%)
+  #        attrs.all_count  → total *_battery_plus sensors seen
+  #        attrs.matched_count → count at/below threshold
+  #        attrs.matched_ids   → list of matching entity_ids
+  #
+  # Notes:
+  #   - This block is suffix-driven: it looks only at sensors whose
+  #     entity_id ends with "_battery_plus".
+  #   - Makes no assumptions about what created those sensors.
+  # =====================================================================
+  - sensor:
+      # ---------------------------------------------------------------
+      # Main Battery+ summary sensor
+      # ---------------------------------------------------------------
+      - name: "Battery Notes – Devices needing batteries PLUS"
+        unique_id: 9a6ce9d9-9c39-4f91-9a8d-3b8d1c88f8c1
+        icon: mdi:battery-alert
+        state: >
+          {# Current numeric threshold (float so comparisons work cleanly) #}
+          {% set threshold =
+               states('input_number.battery_notes_trigger_threshold_report') | float(30) %}
+          {# ns.count will hold "how many Battery+ sensors are at/below threshold" #}
+          {% set ns = namespace(count=0) %}
+
+          {# Iterate every sensor whose entity_id ends with "_battery_plus" #}
+          {% for e in states.sensor if e.entity_id.endswith('_battery_plus') %}
+            {# Skip sensors with unusable states #}
+            {% if e.state not in ['unknown', 'unavailable', 'none', 'None', '' ] %}
+              {% set level = e.state | float(999) %}
+              {# Core comparison: count sensors whose level <= threshold #}
+              {% if level <= threshold %}
+                {% set ns.count = ns.count + 1 %}
+              {% endif %}
+            {% endif %}
+          {% endfor %}
+
+          {{ ns.count }}
+
+        attributes:
+          # Expose the threshold used, as an integer, for easy display in UI
+          threshold: >
+            {{ states('input_number.battery_notes_trigger_threshold_report') | float(30) | int }}
+
+          # Human-readable per-device list, used by the Lovelace markdown card
+          devices_text: >
+            {% set threshold =
+                 states('input_number.battery_notes_trigger_threshold_report') | float(30) %}
+            {% set ns = namespace(lines=[]) %}
+
+            {# Build up "Friendly name: 42%" lines for each matching sensor #}
+            {% for e in states.sensor if e.entity_id.endswith('_battery_plus') %}
+              {% if e.state not in ['unknown', 'unavailable', 'none', 'None', '' ] %}
+                {% set level = e.state | float(999) %}
+                {% if level <= threshold %}
+                  {% set ns.lines = ns.lines + [ e.name ~ ': ' ~ level|int ~ '%' ] %}
+                {% endif %}
+              {% endif %}
+            {% endfor %}
+
+            {# If no devices matched, return an all-clear line instead #}
+            {% if ns.lines | length == 0 %}
+              All tracked Battery+ levels are above {{ threshold | int }}%.
+            {% else %}
+              {{ ns.lines | join('\n') }}
+            {% endif %}
+
+          # Raw list of matching entity_ids – useful for linking into other
+          # templates (e.g. the Shopping list sensor below).
+          matched_ids: >
+            {% set threshold =
+                 states('input_number.battery_notes_trigger_threshold_report') | float(30) %}
+            {% set ns = namespace(ids=[]) %}
+
+            {% for e in states.sensor if e.entity_id.endswith('_battery_plus') %}
+              {% if e.state not in ['unknown', 'unavailable', 'none', 'None', '' ] %}
+                {% set level = e.state | float(999) %}
+                {% if level <= threshold %}
+                  {% set ns.ids = ns.ids + [ e.entity_id ] %}
+                {% endif %}
+              {% endif %}
+            {% endfor %}
+
+            {{ ns.ids }}
+
+      # ---------------------------------------------------------------
+      # DEBUG helper – “printf” style
+      #
+      # Intent:
+      #   - Mirrors the same logic as the main sensor, but keeps the
+      #     raw counts and list in attributes so you can sanity check
+      #     behaviour from Developer Tools → States.
+      # ---------------------------------------------------------------
+      - name: "Battery Notes – Devices needing batteries DEBUG"
+        unique_id: b6e7df67-4a47-434a-b4c4-e154d4a947b0
+        icon: mdi:bug
+        state: >
+          {% set threshold =
+               states('input_number.battery_notes_trigger_threshold_report') | float(30) %}
+          {% set ns = namespace(all_count=0, matched=[]) %}
+
+          {# Single pass: count total Battery+ sensors and which ones match #}
+          {% for e in states.sensor if e.entity_id.endswith('_battery_plus') %}
+            {% set ns.all_count = ns.all_count + 1 %}
+            {% if e.state not in ['unknown', 'unavailable', 'none', 'None', '' ] %}
+              {% set level = e.state | float(999) %}
+              {% if level <= threshold %}
+                {% set ns.matched = ns.matched + [ e.entity_id ~ ' (' ~ level|int ~ '%)' ] %}
+              {% endif %}
+            {% endif %}
+          {% endfor %}
+
+          {{ 'threshold=' ~ threshold|int
+             ~ ', all_count=' ~ ns.all_count
+             ~ ', matched_count=' ~ (ns.matched | length) }}
+
+        attributes:
+          # Threshold actually used (integer, for quick eyeballing)
+          threshold: >
+            {{ states('input_number.battery_notes_trigger_threshold_report') | float(30) | int }}
+
+          # Total number of *_battery_plus sensors discovered
+          all_count: >
+            {% set ns = namespace(count=0) %}
+            {% for e in states.sensor if e.entity_id.endswith('_battery_plus') %}
+              {% set ns.count = ns.count + 1 %}
+            {% endfor %}
+            {{ ns.count }}
+
+          # Count of Battery+ sensors whose level <= threshold
+          matched_count: >
+            {% set threshold =
+                 states('input_number.battery_notes_trigger_threshold_report') | float(30) %}
+            {% set ns = namespace(count=0) %}
+            {% for e in states.sensor if e.entity_id.endswith('_battery_plus') %}
+              {% if e.state not in ['unknown', 'unavailable', 'none', 'None', '' ] %}
+                {% set level = e.state | float(999) %}
+                {% if level <= threshold %}
+                  {% set ns.count = ns.count + 1 %}
+                {% endif %}
+              {% endif %}
+            {% endfor %}
+            {{ ns.count }}
+
+          # Same matched id list as the main sensor, but kept here for
+          # quick inspection in Developer Tools.
+          matched_ids: >
+            {% set threshold =
+                 states('input_number.battery_notes_trigger_threshold_report') | float(30) %}
+            {% set ns = namespace(ids=[]) %}
+            {% for e in states.sensor if e.entity_id.endswith('_battery_plus') %}
+              {% if e.state not in ['unknown', 'unavailable', 'none', 'None', '' ] %}
+                {% set level = e.state | float(999) %}
+                {% if level <= threshold %}
+                  {% set ns.ids = ns.ids + [ e.entity_id ] %}
+                {% endif %}
+              {% endif %}
+            {% endfor %}
+            {{ ns.ids }}
+
+  ################################################################################
+  ###############################################################################
+  # Battery Notes – Shopping list (Battery+)
+  #
+  # Uses:
+  #   - sensor.battery_notes_devices_needing_batteries_plus
+  #       • attr.matched_ids = list of *_battery_plus entities at/below threshold
+  #   - input_number.battery_notes_trigger_threshold_report
+  #
+  # Creates:
+  #   - sensor.battery_notes_shopping_list
+  #       state = either:
+  #         • "All tracked Battery+ levels are above XX%."
+  #         • or newline list summarising types and counts, e.g.:
+  #             CR2477: 5
+  #             AAA: 2
+  #         • or a "No batteries to buy" line if only rechargeables match.
+  #
+  # Assumptions:
+  #   - Each *_battery_plus sensor has attributes:
+  #       battery_type          (e.g. "CR2477", "AAA", etc.)
+  #       battery_quantity      (optional, defaults to 1)
+  #       battery_rechargeable  (optional bool; true → left off the list)
+  #
+  #   - This sensor only aggregates; it does not decide which devices
+  #     are “low” – that comes from the PLUS summary sensor above.
+  ###############################################################################
+  - sensor:
+      - name: "Battery Notes – Shopping list"
+        unique_id: 4b9e8ed4-c4b4-4e1d-ae2b-8d3a21b63f11
+        icon: mdi:cart
+        # BN-04: Do not report all clear when the source data is unavailable.
+        availability: >
+          {{ has_value('sensor.battery_notes_devices_needing_batteries_plus')
+             and state_attr('sensor.battery_notes_devices_needing_batteries_plus',
+                            'matched_ids') is not none }}
+        state: >
+          {# Threshold used – purely for the “all clear” text #}
+          {% set threshold =
+               states('input_number.battery_notes_trigger_threshold_report') | float(30) | int %}
+
+          {# List of *_battery_plus entity_ids at/below threshold #}
+          {% set ids = state_attr(
+               'sensor.battery_notes_devices_needing_batteries_plus',
+               'matched_ids'
+             ) or [] %}
+
+          {# If nothing is low, just return a simple all-clear sentence #}
+          {% if ids | length == 0 %}
+            All tracked Battery+ levels are above {{ threshold }}%.
+          {% else %}
+
+            {# ------------------------------------------------------------------
+               Build a list of {label, qty} where:
+                 • label = battery_type  (e.g. "CR2477", "AAA")
+                          Rechargeable devices are skipped (v3.2)
+                 • qty   = how many batteries of that type are needed
+                          (battery_quantity attribute, default 1)
+               ------------------------------------------------------------------ #}
+            {% set items = namespace(list=[]) %}
+
+            {% for e_id in ids %}
+              {% set t   = state_attr(e_id, 'battery_type') | default('Unknown', true) %}
+              {# BN-01: Handle None and invalid quantities without rendering errors. #}
+              {% set qty = state_attr(e_id, 'battery_quantity') | int(1) %}
+              {# BN-02: Missing or invalid rechargeable flags default to false. #}
+              {% set r   = state_attr(e_id, 'battery_rechargeable') | bool(false) %}
+              {% set label = t %}
+              {# v3.2: nothing to buy for rechargeable or irreplaceable batteries. #}
+              {% if not (r or 'rechargeable' in t | lower or t | lower == 'irreplaceable') %}
+
+              {# Look for an existing entry with the same label and accumulate #}
+              {% set existing = items.list
+                 | selectattr('label', 'equalto', label) | list %}
+
+              {% if existing | length > 0 %}
+                {% set cur = existing[0]['qty'] %}
+                {% set items.list =
+                     (items.list
+                      | rejectattr('label','equalto',label) | list)
+                     + [ {'label': label, 'qty': cur + qty} ] %}
+              {% else %}
+                {% set items.list = items.list + [ {'label': label, 'qty': qty} ] %}
+              {% endif %}
+              {% endif %}
+            {% endfor %}
+
+            {# BN-05: HA state limit is 255 characters; this output is not capped. #}
+            {# Format final output as lines like "CR2477: 5" #}
+            {% set out = namespace(lines=[]) %}
+            {% for item in items.list %}
+              {% set out.lines = out.lines + [ item.label ~ ': ' ~ item.qty ] %}
+            {% endfor %}
+            {% if out.lines %}
+              {{ out.lines | join('\n') }}
+            {% else %}
+              No batteries to buy at or below {{ threshold }}%.
+            {% endif %}
+          {% endif %}
+
+  ################################################################################
+  #                    end of battery_plus code                                  #
+  ################################################################################
