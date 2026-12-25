@@ -7,6 +7,10 @@ Set a threshold, and the shopping list, the device list and the "Soon" column al
 follow it. Battery data comes from the
 [Battery Notes](https://github.com/andrew-codechimp/HA-Battery-Notes) integration.
 
+![Battery dashboard: buy threshold, shopping list and devices to service on the left; other batteries by charge level on the right](docs/images/battery-dashboard.png)
+
+*Threshold at 25%: nothing to buy today, but three CR2450s (amber) will be needed soon.*
+
 ## Files
 
 | File | Version | Goes in |
